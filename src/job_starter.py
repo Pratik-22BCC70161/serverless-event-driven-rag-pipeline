@@ -15,9 +15,19 @@ stepfunctions = boto3.client("stepfunctions")
 
 def handler(event, _context):
     started = []
-    for record in event["Records"]:
-        bucket = record["s3"]["bucket"]["name"]
-        key = unquote_plus(record["s3"]["object"]["key"])
+    if "Records" in event:  # Kept for direct S3-event invocation in local tests.
+        records = (
+            (record["s3"]["bucket"]["name"], record["s3"]["object"]["key"])
+            for record in event["Records"]
+        )
+    elif event.get("source") == "aws.s3":  # Amazon EventBridge S3 event.
+        detail = event["detail"]
+        records = [(detail["bucket"]["name"], detail["object"]["key"])]
+    else:
+        raise ValueError("Expected an S3 or EventBridge S3 object-created event")
+
+    for bucket, raw_key in records:
+        key = unquote_plus(raw_key)
         if key.startswith("uploads/") is False:
             continue
 
@@ -41,4 +51,3 @@ def handler(event, _context):
         )
         started.append(job_id)
     return {"jobIds": started}
-

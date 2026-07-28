@@ -39,6 +39,7 @@ Resources:
     Type: AWS::S3::Bucket
     Properties:
       BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
+      NotificationConfiguration: {EventBridgeConfiguration: {EventBridgeEnabled: true}}
       PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
 
   ProcessedBucket:
@@ -79,13 +80,28 @@ Resources:
         Variables: {STATE_MACHINE_ARN: !Ref DocumentStateMachine}
       Policies:
         - StepFunctionsExecutionPolicy: {StateMachineName: !GetAtt DocumentStateMachine.Name}
-      Events:
-        UploadReceived:
-          Type: S3
-          Properties:
-            Bucket: !Ref SourceBucket
-            Events: s3:ObjectCreated:*
-            Filter: {S3Key: {Rules: [{Name: prefix, Value: uploads/}]}}
+
+  DocumentUploadRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Starts document processing after a source-bucket upload.
+      EventPattern:
+        source: [aws.s3]
+        detail-type: [Object Created]
+        detail:
+          bucket: {name: [!Ref SourceBucket]}
+          object: {key: [{prefix: uploads/}]}
+      Targets:
+        - Arn: !GetAtt JobStarterFunction.Arn
+          Id: JobStarter
+
+  DocumentUploadPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref JobStarterFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt DocumentUploadRule.Arn
 
   ExtractTextFunction:
     Type: AWS::Serverless::Function

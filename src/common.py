@@ -11,10 +11,18 @@ from typing import Any
 
 import boto3
 
-_dynamodb = boto3.resource("dynamodb")
+_dynamodb = None
 
 
 def jobs_table():
+    """Create the DynamoDB resource only when a handler actually needs it.
+
+    Keeping this lazy lets pure parsing/text unit tests run without AWS
+    credentials or a configured default Region.
+    """
+    global _dynamodb
+    if _dynamodb is None:
+        _dynamodb = boto3.resource("dynamodb")
     return _dynamodb.Table(os.environ["JOBS_TABLE"])
 
 
@@ -29,4 +37,3 @@ def new_job_id() -> str:
 def to_json(value: Any) -> str:
     """Serialize DynamoDB values safely when returning an API response."""
     return json.dumps(value, default=lambda item: float(item) if isinstance(item, Decimal) else str(item))
-
