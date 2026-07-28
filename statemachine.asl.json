@@ -1,0 +1,32 @@
+{
+  "Comment": "Asynchronous document extraction and Bedrock Knowledge Base synchronization",
+  "StartAt": "ExtractText",
+  "States": {
+    "ExtractText": {
+      "Type": "Task",
+      "Resource": "${ExtractTextArn}",
+      "ResultPath": "$.extraction",
+      "Next": "SyncKnowledgeBase",
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.failure", "Next": "MarkFailed"}]
+    },
+    "SyncKnowledgeBase": {
+      "Type": "Task",
+      "Resource": "${SyncKnowledgeBaseArn}",
+      "ResultPath": "$.sync",
+      "Next": "MarkComplete",
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.failure", "Next": "MarkFailed"}]
+    },
+    "MarkComplete": {
+      "Type": "Task",
+      "Resource": "${UpdateStatusArn}",
+      "Parameters": {"jobId.$": "$.jobId", "status": "COMPLETED", "details.$": "$.sync"},
+      "End": true
+    },
+    "MarkFailed": {
+      "Type": "Task",
+      "Resource": "${UpdateStatusArn}",
+      "Parameters": {"jobId.$": "$.jobId", "status": "FAILED", "details.$": "$.failure"},
+      "End": true
+    }
+  }
+}

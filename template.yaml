@@ -1,0 +1,214 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Event-driven document processing and RAG API using AWS serverless services.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: serverless-rag
+    AllowedPattern: '^[a-z0-9-]+$'
+  KnowledgeBaseId:
+    Type: String
+    Default: ''
+    Description: Existing Bedrock Knowledge Base ID. Leave blank to run without RAG sync.
+  DataSourceId:
+    Type: String
+    Default: ''
+    Description: S3 data source ID associated with KnowledgeBaseId.
+  GenerationModelArn:
+    Type: String
+    Default: ''
+    Description: Enabled Bedrock foundation model ARN for RetrieveAndGenerate.
+  CallbackUrls:
+    Type: CommaDelimitedList
+    Default: 'http://localhost:3000/callback'
+
+Globals:
+  Function:
+    Runtime: python3.12
+    CodeUri: src/
+    Timeout: 60
+    MemorySize: 512
+    Tracing: Active
+    Environment:
+      Variables:
+        JOBS_TABLE: !Ref JobsTable
+
+Resources:
+  SourceBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+
+  ProcessedBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      LifecycleConfiguration:
+        Rules: [{Id: AbortIncompleteMultipartUploads, Status: Enabled, AbortIncompleteMultipartUpload: {DaysAfterInitiation: 7}}]
+
+  JobsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: jobId, AttributeType: S}]
+      KeySchema: [{AttributeName: jobId, KeyType: HASH}]
+      PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+      SSESpecification: {SSEEnabled: true}
+
+  DocumentStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      DefinitionUri: statemachine.asl.json
+      DefinitionSubstitutions:
+        ExtractTextArn: !GetAtt ExtractTextFunction.Arn
+        SyncKnowledgeBaseArn: !GetAtt SyncKnowledgeBaseFunction.Arn
+        UpdateStatusArn: !GetAtt UpdateStatusFunction.Arn
+      Policies:
+        - LambdaInvokePolicy: {FunctionName: !Ref ExtractTextFunction}
+        - LambdaInvokePolicy: {FunctionName: !Ref SyncKnowledgeBaseFunction}
+        - LambdaInvokePolicy: {FunctionName: !Ref UpdateStatusFunction}
+
+  JobStarterFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: job_starter.handler
+      Environment:
+        Variables: {STATE_MACHINE_ARN: !Ref DocumentStateMachine}
+      Policies:
+        - StepFunctionsExecutionPolicy: {StateMachineName: !GetAtt DocumentStateMachine.Name}
+      Events:
+        UploadReceived:
+          Type: S3
+          Properties:
+            Bucket: !Ref SourceBucket
+            Events: s3:ObjectCreated:*
+            Filter: {S3Key: {Rules: [{Name: prefix, Value: uploads/}]}}
+
+  ExtractTextFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: extract_text.handler
+      Timeout: 300
+      Environment:
+        Variables: {PROCESSED_BUCKET: !Ref ProcessedBucket}
+      Policies:
+        - S3ReadPolicy: {BucketName: !Ref SourceBucket}
+        - S3WritePolicy: {BucketName: !Ref ProcessedBucket}
+        - DynamoDBCrudPolicy: {TableName: !Ref JobsTable}
+
+  SyncKnowledgeBaseFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: sync_kb.handler
+      Environment:
+        Variables: {KNOWLEDGE_BASE_ID: !Ref KnowledgeBaseId, DATA_SOURCE_ID: !Ref DataSourceId}
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref JobsTable}
+        - Statement: {Effect: Allow, Action: bedrock:StartIngestionJob, Resource: '*'}
+
+  UpdateStatusFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: update_status.handler
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref JobsTable}
+
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub '${ProjectName}-users'
+      AutoVerifiedAttributes: [email]
+      UsernameAttributes: [email]
+      Policies: {PasswordPolicy: {MinimumLength: 12, RequireLowercase: true, RequireNumbers: true, RequireSymbols: true, RequireUppercase: true}}
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: !Sub '${ProjectName}-web'
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [email, openid, profile]
+      CallbackURLs: !Ref CallbackUrls
+      SupportedIdentityProviders: [COGNITO]
+
+  GraphQlApi:
+    Type: AWS::AppSync::GraphQLApi
+    Properties:
+      Name: !Sub '${ProjectName}-api'
+      AuthenticationType: AMAZON_COGNITO_USER_POOLS
+      UserPoolConfig: {AwsRegion: !Ref AWS::Region, DefaultAction: ALLOW, UserPoolId: !Ref UserPool}
+
+  GraphQlSchema:
+    Type: AWS::AppSync::GraphQLSchema
+    Properties:
+      ApiId: !GetAtt GraphQlApi.ApiId
+      Definition: |
+        type Job {
+          jobId: ID!
+          sourceBucket: String!
+          sourceKey: String!
+          status: String!
+          createdAt: AWSTimestamp!
+          updatedAt: AWSTimestamp!
+          details: AWSJSON
+        }
+        type RagAnswer {
+          answer: String!
+          sessionId: String
+          citations: [String!]!
+        }
+        type Query {
+          getJob(jobId: ID!): Job
+          listJobs(limit: Int): [Job!]!
+          ask(question: String!, sessionId: String): RagAnswer!
+        }
+        type Mutation { noop: Boolean }
+        schema { query: Query mutation: Mutation }
+
+  AppSyncLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument: {Version: '2012-10-17', Statement: [{Effect: Allow, Principal: {Service: appsync.amazonaws.com}, Action: 'sts:AssumeRole'}]}
+      Policies:
+        - PolicyName: invoke-rag-resolver
+          PolicyDocument: {Version: '2012-10-17', Statement: [{Effect: Allow, Action: 'lambda:InvokeFunction', Resource: !GetAtt RagQueryFunction.Arn}]}
+
+  RagQueryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: query_rag.handler
+      Environment:
+        Variables: {KNOWLEDGE_BASE_ID: !Ref KnowledgeBaseId, GENERATION_MODEL_ARN: !Ref GenerationModelArn}
+      Policies:
+        - Statement: {Effect: Allow, Action: [bedrock:Retrieve, bedrock:RetrieveAndGenerate], Resource: '*'}
+
+  RagDataSource:
+    Type: AWS::AppSync::DataSource
+    Properties:
+      ApiId: !GetAtt GraphQlApi.ApiId
+      Name: RagLambda
+      Type: AWS_LAMBDA
+      LambdaConfig: {LambdaFunctionArn: !GetAtt RagQueryFunction.Arn}
+      ServiceRoleArn: !GetAtt AppSyncLambdaRole.Arn
+
+  AskResolver:
+    Type: AWS::AppSync::Resolver
+    DependsOn: GraphQlSchema
+    Properties:
+      ApiId: !GetAtt GraphQlApi.ApiId
+      TypeName: Query
+      FieldName: ask
+      DataSourceName: !GetAtt RagDataSource.Name
+      RequestMappingTemplate: '{"version":"2018-05-29","operation":"Invoke","payload":$util.toJson($context)}'
+      ResponseMappingTemplate: '$util.toJson($context.result)'
+
+Outputs:
+  UploadBucketName: {Value: !Ref SourceBucket}
+  ProcessedBucketName: {Value: !Ref ProcessedBucket}
+  GraphQlUrl: {Value: !GetAtt GraphQlApi.GraphQLUrl}
+  UserPoolId: {Value: !Ref UserPool}
+  UserPoolClientId: {Value: !Ref UserPoolClient}

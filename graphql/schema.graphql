@@ -1,0 +1,30 @@
+type Job {
+  jobId: ID!
+  sourceBucket: String!
+  sourceKey: String!
+  status: String!
+  createdAt: AWSTimestamp!
+  updatedAt: AWSTimestamp!
+  details: AWSJSON
+}
+
+type RagAnswer {
+  answer: String!
+  sessionId: String
+  citations: [String!]!
+}
+
+type Query {
+  getJob(jobId: ID!): Job
+  listJobs(limit: Int): [Job!]!
+  ask(question: String!, sessionId: String): RagAnswer!
+}
+
+type Mutation {
+  noop: Boolean
+}
+
+schema {
+  query: Query
+  mutation: Mutation
+}
