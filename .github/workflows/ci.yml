@@ -1,0 +1,28 @@
+name: Validate serverless application
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt -r src/requirements.txt aws-sam-cli
+      - name: Run unit tests
+        env:
+          PYTHONPATH: src
+        run: pytest -q
+      - name: Validate SAM template
+        run: sam validate --lint --template-file template.yaml
+      - name: Build deployment package
+        run: sam build --template-file template.yaml

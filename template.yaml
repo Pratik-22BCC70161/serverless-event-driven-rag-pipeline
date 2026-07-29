@@ -21,7 +21,15 @@ Parameters:
     Description: Enabled Bedrock foundation model ARN for RetrieveAndGenerate.
   CallbackUrls:
     Type: CommaDelimitedList
-    Default: 'http://localhost:3000/callback'
+    Default: 'http://localhost:8080/'
+  UploadCorsOrigins:
+    Type: CommaDelimitedList
+    Default: 'http://localhost:8080'
+    Description: Browser origins allowed to upload to the source bucket.
+  CognitoDomainPrefix:
+    Type: String
+    Description: Globally unique Cognito hosted-UI prefix, for example serverless-rag-yourname-2026.
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$'
 
 Globals:
   Function:
@@ -40,6 +48,13 @@ Resources:
     Properties:
       BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
       NotificationConfiguration: {EventBridgeConfiguration: {EventBridgeEnabled: true}}
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders: ['*']
+            AllowedMethods: [PUT]
+            AllowedOrigins: !Ref UploadCorsOrigins
+            ExposedHeaders: [ETag]
+            MaxAge: 3000
       PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
 
   ProcessedBucket:
@@ -80,6 +95,7 @@ Resources:
         Variables: {STATE_MACHINE_ARN: !Ref DocumentStateMachine}
       Policies:
         - StepFunctionsExecutionPolicy: {StateMachineName: !GetAtt DocumentStateMachine.Name}
+        - S3ReadPolicy: {BucketName: !Ref SourceBucket}
 
   DocumentUploadRule:
     Type: AWS::Events::Rule
@@ -149,7 +165,14 @@ Resources:
       AllowedOAuthFlows: [code]
       AllowedOAuthScopes: [email, openid, profile]
       CallbackURLs: !Ref CallbackUrls
+      LogoutURLs: !Ref CallbackUrls
       SupportedIdentityProviders: [COGNITO]
+
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      Domain: !Ref CognitoDomainPrefix
+      UserPoolId: !Ref UserPool
 
   GraphQlApi:
     Type: AWS::AppSync::GraphQLApi
@@ -177,12 +200,19 @@ Resources:
           sessionId: String
           citations: [String!]!
         }
+        type UploadTarget {
+          objectKey: String!
+          uploadUrl: String!
+          expiresInSeconds: Int!
+        }
         type Query {
           getJob(jobId: ID!): Job
           listJobs(limit: Int): [Job!]!
           ask(question: String!, sessionId: String): RagAnswer!
         }
-        type Mutation { noop: Boolean }
+        type Mutation {
+          createUploadUrl(filename: String!, contentType: String!): UploadTarget!
+        }
         schema { query: Query mutation: Mutation }
 
   AppSyncLambdaRole:
@@ -190,8 +220,16 @@ Resources:
     Properties:
       AssumeRolePolicyDocument: {Version: '2012-10-17', Statement: [{Effect: Allow, Principal: {Service: appsync.amazonaws.com}, Action: 'sts:AssumeRole'}]}
       Policies:
-        - PolicyName: invoke-rag-resolver
-          PolicyDocument: {Version: '2012-10-17', Statement: [{Effect: Allow, Action: 'lambda:InvokeFunction', Resource: !GetAtt RagQueryFunction.Arn}]}
+        - PolicyName: invoke-appsync-resolvers
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: 'lambda:InvokeFunction'
+                Resource:
+                  - !GetAtt RagQueryFunction.Arn
+                  - !GetAtt CreateUploadUrlFunction.Arn
+                  - !GetAtt JobsApiFunction.Arn
 
   RagQueryFunction:
     Type: AWS::Serverless::Function
@@ -202,6 +240,22 @@ Resources:
       Policies:
         - Statement: {Effect: Allow, Action: [bedrock:Retrieve, bedrock:RetrieveAndGenerate], Resource: '*'}
 
+  CreateUploadUrlFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: create_upload_url.handler
+      Environment:
+        Variables: {SOURCE_BUCKET: !Ref SourceBucket}
+      Policies:
+        - S3WritePolicy: {BucketName: !Ref SourceBucket}
+
+  JobsApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: jobs_api.handler
+      Policies:
+        - DynamoDBReadPolicy: {TableName: !Ref JobsTable}
+
   RagDataSource:
     Type: AWS::AppSync::DataSource
     Properties:
@@ -209,6 +263,24 @@ Resources:
       Name: RagLambda
       Type: AWS_LAMBDA
       LambdaConfig: {LambdaFunctionArn: !GetAtt RagQueryFunction.Arn}
+      ServiceRoleArn: !GetAtt AppSyncLambdaRole.Arn
+
+  UploadDataSource:
+    Type: AWS::AppSync::DataSource
+    Properties:
+      ApiId: !GetAtt GraphQlApi.ApiId
+      Name: UploadLambda
+      Type: AWS_LAMBDA
+      LambdaConfig: {LambdaFunctionArn: !GetAtt CreateUploadUrlFunction.Arn}
+      ServiceRoleArn: !GetAtt AppSyncLambdaRole.Arn
+
+  JobsDataSource:
+    Type: AWS::AppSync::DataSource
+    Properties:
+      ApiId: !GetAtt GraphQlApi.ApiId
+      Name: JobsLambda
+      Type: AWS_LAMBDA
+      LambdaConfig: {LambdaFunctionArn: !GetAtt JobsApiFunction.Arn}
       ServiceRoleArn: !GetAtt AppSyncLambdaRole.Arn
 
   AskResolver:
@@ -222,9 +294,43 @@ Resources:
       RequestMappingTemplate: '{"version":"2018-05-29","operation":"Invoke","payload":$util.toJson($context)}'
       ResponseMappingTemplate: '$util.toJson($context.result)'
 
+  CreateUploadUrlResolver:
+    Type: AWS::AppSync::Resolver
+    DependsOn: GraphQlSchema
+    Properties:
+      ApiId: !GetAtt GraphQlApi.ApiId
+      TypeName: Mutation
+      FieldName: createUploadUrl
+      DataSourceName: !GetAtt UploadDataSource.Name
+      RequestMappingTemplate: '{"version":"2018-05-29","operation":"Invoke","payload":$util.toJson($context)}'
+      ResponseMappingTemplate: '$util.toJson($context.result)'
+
+  GetJobResolver:
+    Type: AWS::AppSync::Resolver
+    DependsOn: GraphQlSchema
+    Properties:
+      ApiId: !GetAtt GraphQlApi.ApiId
+      TypeName: Query
+      FieldName: getJob
+      DataSourceName: !GetAtt JobsDataSource.Name
+      RequestMappingTemplate: '{"version":"2018-05-29","operation":"Invoke","payload":$util.toJson($context)}'
+      ResponseMappingTemplate: '$util.toJson($context.result)'
+
+  ListJobsResolver:
+    Type: AWS::AppSync::Resolver
+    DependsOn: GraphQlSchema
+    Properties:
+      ApiId: !GetAtt GraphQlApi.ApiId
+      TypeName: Query
+      FieldName: listJobs
+      DataSourceName: !GetAtt JobsDataSource.Name
+      RequestMappingTemplate: '{"version":"2018-05-29","operation":"Invoke","payload":$util.toJson($context)}'
+      ResponseMappingTemplate: '$util.toJson($context.result)'
+
 Outputs:
   UploadBucketName: {Value: !Ref SourceBucket}
   ProcessedBucketName: {Value: !Ref ProcessedBucket}
   GraphQlUrl: {Value: !GetAtt GraphQlApi.GraphQLUrl}
   UserPoolId: {Value: !Ref UserPool}
   UserPoolClientId: {Value: !Ref UserPoolClient}
+  CognitoHostedUiBaseUrl: {Value: !Sub 'https://${CognitoDomainPrefix}.auth.${AWS::Region}.amazoncognito.com'}

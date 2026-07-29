@@ -7,4 +7,6 @@ __pycache__/
 .env
 .env.*
 !.env.example
+web/config.js
+local_data/
 .DS_Store

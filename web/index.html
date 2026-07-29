@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Serverless RAG Workspace</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header>
+        <div>
+          <p class="eyebrow">SERVERLESS RAG</p>
+          <h1>Ask your documents.</h1>
+        </div>
+        <div class="auth-actions">
+          <span id="user-status">Not signed in</span>
+          <button id="login-button">Sign in</button>
+          <button id="logout-button" class="secondary" hidden>Sign out</button>
+        </div>
+      </header>
+
+      <p id="configuration-notice" class="notice" hidden></p>
+
+      <section class="grid" aria-label="Document workspace">
+        <article class="card">
+          <h2>1. Upload a document</h2>
+          <p>PDF and text files only. Processing begins automatically after upload.</p>
+          <input id="file-input" type="file" accept=".pdf,.txt,application/pdf,text/plain" disabled />
+          <button id="upload-button" disabled>Upload and process</button>
+          <p id="upload-status" class="status"></p>
+        </article>
+
+        <article class="card">
+          <div class="section-heading"><h2>2. Processing jobs</h2><button id="refresh-jobs" class="secondary" disabled>Refresh</button></div>
+          <div id="job-list" class="jobs"><p class="muted">Sign in to view your uploads.</p></div>
+        </article>
+      </section>
+
+      <section class="card ask-card">
+        <h2>3. Ask a question</h2>
+        <form id="ask-form">
+          <label for="question">Ask only about documents whose Bedrock sync has finished.</label>
+          <div class="ask-row">
+            <textarea id="question" rows="3" placeholder="What does the uploaded document say about…?" disabled></textarea>
+            <button id="ask-button" disabled>Ask</button>
+          </div>
+        </form>
+        <div id="answer" class="answer" hidden></div>
+      </section>
+    </main>
+    <script src="config.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

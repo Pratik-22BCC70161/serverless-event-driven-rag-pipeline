@@ -10,10 +10,13 @@ import boto3
 
 from common import jobs_table, new_job_id, now_epoch
 
-stepfunctions = boto3.client("stepfunctions")
+stepfunctions = None
 
 
 def handler(event, _context):
+    global stepfunctions
+    if stepfunctions is None:
+        stepfunctions = boto3.client("stepfunctions")
     started = []
     if "Records" in event:  # Kept for direct S3-event invocation in local tests.
         records = (
@@ -33,11 +36,14 @@ def handler(event, _context):
 
         job_id = new_job_id()
         created_at = now_epoch()
+        key_parts = key.split("/", 2)
+        owner_sub = key_parts[1] if len(key_parts) == 3 else None
         jobs_table().put_item(
             Item={
                 "jobId": job_id,
                 "sourceBucket": bucket,
                 "sourceKey": key,
+                "ownerSub": owner_sub,
                 "status": "QUEUED",
                 "createdAt": created_at,
                 "updatedAt": created_at,

@@ -1,0 +1,7 @@
+window.APP_CONFIG = {
+  // Copy this file to config.js, then paste the CloudFormation stack outputs here.
+  graphqlUrl: "https://YOUR_API_ID.appsync-api.YOUR_REGION.amazonaws.com/graphql",
+  cognitoHostedUiBaseUrl: "https://YOUR_DOMAIN.auth.YOUR_REGION.amazoncognito.com",
+  clientId: "YOUR_COGNITO_APP_CLIENT_ID",
+  redirectUri: "http://localhost:8080/"
+};

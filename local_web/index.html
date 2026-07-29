@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Local RAG Demo</title><link rel="stylesheet" href="styles.css"></head>
+  <body>
+    <main>
+      <header><p>LOCAL • PRIVATE • NO API KEY</p><h1>Ask your documents.</h1><span id="health">Checking Ollama…</span></header>
+      <section class="grid">
+        <article><h2>1. Upload</h2><p>Text PDFs and .txt files are processed on your laptop.</p><input id="file" type="file" accept=".pdf,.txt,application/pdf,text/plain"><button id="upload">Upload and index</button><small id="upload-status"></small></article>
+        <article><h2>2. Processing</h2><button id="refresh">Refresh jobs</button><div id="jobs">No documents yet.</div></article>
+      </section>
+      <section><h2>3. Ask</h2><form id="ask-form"><textarea id="question" placeholder="What does the document say about…?"></textarea><button>Ask document</button></form><div id="answer" hidden></div></section>
+    </main>
+    <script src="app.js"></script>
+  </body>
+</html>
