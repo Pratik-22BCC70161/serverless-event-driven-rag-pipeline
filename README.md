@@ -1,121 +1,131 @@
-# Serverless Event-Driven GenAI Processing & RAG Pipeline
+# Serverless Event-Driven GenAI Processing and RAG Pipeline
 
-A portfolio-ready AWS project that ingests documents asynchronously, extracts normalized text, syncs it to an Amazon Bedrock Knowledge Base, and exposes grounded answers through a Cognito-protected AppSync GraphQL API.
+I built this project to understand how document processing and RAG (Retrieval-Augmented Generation) can be implemented using serverless AWS services. I also added a local version so the project can be tried without an AWS account or paid API.
 
-## Run it free on your laptop
+The local version is the easiest way to run the project right now. It lets you upload a PDF or text file and ask questions about it using Ollama on your own computer.
 
-Use the local mode if you do not want an AWS account or cloud costs. It provides the same document upload → retrieval → grounded-answer experience on your computer using Ollama and a local JSON vector index. Nothing leaves your machine.
+## What this project does
 
-1. Install [Ollama for Windows](https://ollama.com/download), then open a new PowerShell window and download the two local models:
-
-   ```powershell
-   ollama pull embeddinggemma
-   ollama pull gemma3:4b
-   ```
-
-2. From this repository, start the local app:
-
-   ```powershell
-   .\.tooling\Scripts\python.exe .\local_app.py
-   ```
-
-3. Open [http://localhost:8080](http://localhost:8080), upload a text-based PDF or `.txt` file, wait for its status to become `COMPLETED`, then ask questions about it.
-
-The first model download is large and local inference needs sufficient RAM; `gemma3:4b` is a practical starting point. You can change the models without code changes:
-
-```powershell
-$env:GENERATION_MODEL = 'gemma3:4b'
-$env:EMBEDDING_MODEL = 'embeddinggemma'
-.\.tooling\Scripts\python.exe .\local_app.py
+```text
+Upload a document
+        ↓
+Extract text and split it into chunks
+        ↓
+Create embeddings for the chunks
+        ↓
+Find the most relevant chunks for a question
+        ↓
+Generate an answer with the local model
 ```
 
-For a clean local demo, delete the ignored `local_data` folder. It contains your uploaded documents and their locally generated embeddings.
+The AWS design follows the same flow, but uses S3, EventBridge, Lambda, Step Functions, DynamoDB, Bedrock Knowledge Bases, AppSync, and Cognito.
 
-## What it demonstrates
+## Features
 
-- **Scale-to-zero ingestion:** an S3 upload invokes Lambda, which starts a Step Functions workflow. No servers run while idle.
-- **Document processing:** Lambda extracts text from `.txt` and text-based `.pdf` documents and writes a normalized copy to a private processed-data bucket.
-- **RAG synchronization:** the workflow calls `StartIngestionJob` for an existing S3-backed Bedrock Knowledge Base data source.
-- **Secure browser workflow:** Cognito hosted UI protects AppSync; the included static browser app signs users in, creates short-lived S3 upload URLs, shows only their jobs, and calls `ask` for grounded answers.
-- **Cost-aware design:** Lambda, Step Functions Standard, DynamoDB on-demand, and S3 avoid fixed compute capacity. Any percentage saving must be validated against a measured baseline.
-- **Free development mode:** a local Ollama implementation demonstrates RAG without AWS credentials, a paid API, or cloud data transfer.
+- Upload `.pdf` and `.txt` files
+- Extract text from text-based PDFs
+- Split documents into overlapping chunks
+- Create local embeddings with Ollama
+- Search the most relevant document chunks
+- Generate answers with source names
+- Store uploads and the local vector index on the same machine
+- Includes an AWS SAM template for a serverless deployment later
 
-## Architecture
+## Run locally for free
 
-See [the architecture diagram](docs/architecture.md). Uploads go to `uploads/` in the source bucket; the workflow writes `processed/<job-id>.txt` to the processed bucket, which Bedrock ingests.
+### 1. Install Ollama
 
-## Prerequisites
+Download and install [Ollama for Windows](https://ollama.com/download/windows).
 
-- AWS CLI configured for an account and Region that supports Amazon Bedrock Knowledge Bases.
-- AWS SAM CLI and Docker (for `sam build`).
-- Python 3.12.
-- Model access enabled for the generation model you choose.
-- An existing Bedrock Knowledge Base with an **S3 data source pointing at the processed bucket**. This separation makes the base infrastructure deployable without committing to one vector-store option; see [AWS's Knowledge Base CloudFormation reference](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-bedrock-knowledgebase.html).
-- A globally unique value for `CognitoDomainPrefix`, such as `serverless-rag-yourname-2026`.
-
-## Deploy
-
-1. Install local dependencies and validate the project:
-
-   ```powershell
-   python -m venv .venv
-   .\.venv\Scripts\Activate.ps1
-   pip install -r requirements-dev.txt
-   $env:PYTHONPATH = 'src'
-   pytest -q
-   sam validate --lint
-   sam build --use-container
-   ```
-
-2. Run the guided deployment. The first deployment can omit the three Bedrock parameters to validate ingestion and API infrastructure independently.
-
-   ```powershell
-   .\.tooling\Scripts\sam.exe deploy --guided
-   ```
-
-3. In the Bedrock console (or a separate CloudFormation stack), create a Knowledge Base using the `ProcessedBucketName` output as its S3 source, then redeploy with its IDs and an enabled generation-model ARN:
-
-   ```powershell
-   .\.tooling\Scripts\sam.exe deploy --parameter-overrides KnowledgeBaseId=ABCDEFGHIJ DataSourceId=ABCDEFGHIJ GenerationModelArn=arn:aws:bedrock:REGION::foundation-model/MODEL_ID
-   ```
-
-4. Configure and run the browser app. Copy the example configuration and fill it using your CloudFormation outputs (`GraphQlUrl`, `UserPoolClientId`, and `CognitoHostedUiBaseUrl`):
-
-   ```powershell
-   Copy-Item .\web\config.js.example .\web\config.js
-   .\.tooling\Scripts\python.exe -m http.server 8080 --directory .\web
-   ```
-
-   Open [http://localhost:8080](http://localhost:8080), sign up/sign in through Cognito, upload a document, and ask a question after its Bedrock sync finishes.
-
-5. Alternatively, upload a supported document from the AWS CLI:
-
-   ```powershell
-   aws s3 cp .\sample.pdf s3://YOUR_UPLOAD_BUCKET/uploads/sample.pdf
-   ```
-
-6. Watch the workflow in Step Functions and Bedrock sync history. The web app refreshes the caller's DynamoDB job records automatically.
-
-## Local test
+Open a new PowerShell window and download these models:
 
 ```powershell
-$env:PYTHONPATH = 'src'
-pytest -q
+ollama pull embeddinggemma
+ollama pull gemma3:4b
 ```
 
-## Important implementation notes
+`embeddinggemma` is used to search the document. `gemma3:4b` is used to write the final answer.
 
-- Image-only/scanned PDFs need Amazon Textract or an OCR layer. This version deliberately fails clearly for them instead of silently ingesting an empty document.
-- A Bedrock ingestion job is asynchronous. The workflow records that ingestion was started; production dashboards can optionally poll `GetIngestionJob` until completion.
-- `createUploadUrl`, `getJob`, and `listJobs` are authenticated GraphQL resolvers. Job records are restricted to the Cognito user who requested the upload URL.
-- The browser app is static and runs locally for demonstration. Host the `web/` directory behind CloudFront/S3 or another HTTPS host before using it publicly, then add that URL to `CallbackUrls` and `UploadCorsOrigins`.
+### 2. Set up Python
 
-## Resume-ready project description
+From the project folder, create a virtual environment and install the required package:
 
-> Developed a serverless, event-driven document-ingestion and RAG pipeline using AWS Lambda and Step Functions. Automated text extraction and incremental synchronization to Amazon Bedrock Knowledge Bases, and built a Cognito-protected AppSync GraphQL interface for grounded AI responses. Used on-demand serverless services (Lambda, Step Functions, DynamoDB, and S3) to eliminate idle compute capacity.
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r .\src\requirements.txt
+```
 
-Avoid publishing an unverified percentage such as “65% cost savings.” Add it only if you retain a baseline and a Cost Explorer comparison.
+### 3. Start the app
 
-## Repository hygiene
+```powershell
+python .\local_app.py
+```
 
-No credentials belong in this repository. Use AWS IAM roles, profiles, Parameter Store, or Secrets Manager. Before making the repository public, enable GitHub secret scanning and review the commit history.
+Then open this in your browser:
+
+```text
+http://localhost:8080
+```
+
+Upload a document, wait for the status to become `COMPLETED`, and ask a question.
+
+## Example questions
+
+- `Summarize this document in simple points.`
+- `What are the important deadlines mentioned in the file?`
+- `What does the document say about leave policy?`
+- `List the main technologies discussed in the document.`
+
+## Project structure
+
+```text
+local_app.py        Local RAG backend and HTTP server
+local_web/          Simple browser UI for the local version
+src/                AWS Lambda functions
+template.yaml       AWS SAM infrastructure template
+statemachine.asl.json  Step Functions workflow
+web/                Browser UI for the AWS version
+tests/              Unit tests
+docs/               Architecture and demo notes
+```
+
+## AWS version (optional)
+
+The repository also contains an AWS serverless version of this project.
+
+```text
+S3 upload
+  → EventBridge
+  → Lambda
+  → Step Functions
+  → Text extraction Lambda
+  → Processed S3 bucket
+  → Bedrock Knowledge Base sync
+  → AppSync GraphQL API
+```
+
+To deploy it, I would need an AWS account, AWS CLI credentials, Amazon Bedrock model access, and a configured Bedrock Knowledge Base. I have not claimed the AWS stack as deployed because it has not been deployed to my own AWS account yet.
+
+## Things I learned while building this
+
+- How RAG works with chunking, embeddings, retrieval, and generation
+- Why embeddings are useful for semantic document search
+- How local models can be used without sending documents to a third-party API
+- How an event-driven AWS architecture can process documents without running servers all the time
+- Basics of Lambda, Step Functions, S3 events, GraphQL APIs, and Cognito authentication
+
+## Current limitations
+
+- Scanned PDFs need OCR support such as Amazon Textract or Tesseract
+- Local indexing is designed for learning and small document collections
+- The local app runs on one computer and is not meant for multiple users
+- The AWS version needs deployment and Bedrock configuration before it can be used
+
+## Resume description
+
+> Built a local document question-answering application using Python, Ollama, PDF text extraction, embeddings, and semantic search. Also designed a serverless AWS architecture using Lambda, Step Functions, S3, Bedrock Knowledge Bases, AppSync, DynamoDB, and Cognito for future cloud deployment.
+
+## Important
+
+Do not commit API keys, AWS credentials, or personal documents. The `local_data` folder is ignored by Git because it contains local uploads and embeddings.
